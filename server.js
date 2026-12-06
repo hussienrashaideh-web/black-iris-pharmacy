@@ -1,11 +1,11 @@
 const express = require('express');
 const cors = require('cors');
-const fs = require('fs');
 const path = require('path');
+const mongoose = require('mongoose');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const DB_FILE = path.join(__dirname, 'database.json');
+const MONGO_URI = process.env.MONGO_URI || '';
 
 app.use(cors());
 app.use(express.json({ limit: '15mb' }));
@@ -59,75 +59,83 @@ const DEFAULT_PRODUCTS = [
   { id: 'd44', name: 'فيروجلوبين كبسول (Feroglobin 30 كبسولة)', cat: 'فيتامينات ومكملات', price: 8.25, rx: false, desc: 'حديد + زنك + حمض الفوليك لعلاج فقر الدم وزيادة النشاط.', icon: '☀️' }
 ];
 
-// تهيئة قاعدة البيانات
-if (!fs.existsSync(DB_FILE)) {
-  fs.writeFileSync(DB_FILE, JSON.stringify({ products: DEFAULT_PRODUCTS, orders: [], prescriptions: [] }, null, 2), 'utf-8');
-} else {
-  const existing = JSON.parse(fs.readFileSync(DB_FILE, 'utf-8'));
-  if (!existing.products || existing.products.length <= 4) {
-    existing.products = DEFAULT_PRODUCTS;
-    fs.writeFileSync(DB_FILE, JSON.stringify(existing, null, 2), 'utf-8');
-  }
+// نماذج قاعدة البيانات (Schemas)
+const ProductSchema = new mongoose.Schema({
+  id: String, name: String, cat: String, price: Number, rx: Boolean, desc: String, icon: String
+});
+const OrderSchema = new mongoose.Schema({
+  id: String, customer: String, phone: String, address: String, items: String, total: Number, status: String, date: String
+});
+const PrescriptionSchema = new mongoose.Schema({
+  id: String, name: String, phone: String, notes: String, image: String, status: String, date: String
+});
+
+const Product = mongoose.model('Product', ProductSchema);
+const Order = mongoose.model('Order', OrderSchema);
+const Prescription = mongoose.model('Prescription', PrescriptionSchema);
+
+// الاتصال بقاعدة البيانات وتعبئة الأدوية لأول مرة
+if (MONGO_URI) {
+  mongoose.connect(MONGO_URI).then(async () => {
+    console.log('✅ تم الاتصال بقاعدة البيانات السحابية MongoDB بنجاح!');
+    const count = await Product.countDocuments();
+    if (count === 0) {
+      await Product.insertMany(DEFAULT_PRODUCTS);
+      console.log('💊 تم إدخال الـ 44 دواءً الأردني في قاعدة البيانات.');
+    }
+  }).catch(err => console.error('❌ خطأ في الاتصال بـ MongoDB:', err));
 }
 
-const readDB = () => JSON.parse(fs.readFileSync(DB_FILE, 'utf-8'));
-const writeDB = (data) => fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2), 'utf-8');
-
-app.get('/api/products', (req, res) => res.json(readDB().products));
-app.post('/api/products', (req, res) => {
-  const db = readDB();
-  const newProduct = { id: 'd' + Date.now(), ...req.body };
-  db.products.unshift(newProduct);
-  writeDB(db);
+// مسارات المنتجات
+app.get('/api/products', async (req, res) => {
+  const products = await Product.find().sort({ _id: -1 });
+  res.json(products);
+});
+app.post('/api/products', async (req, res) => {
+  const newProduct = await Product.create({ id: 'd' + Date.now(), ...req.body });
   res.status(201).json(newProduct);
 });
 
-app.get('/api/orders', (req, res) => res.json(readDB().orders));
-app.post('/api/orders', (req, res) => {
-  const db = readDB();
-  const newOrder = {
+// مسارات الطلبات
+app.get('/api/orders', async (req, res) => {
+  const orders = await Order.find().sort({ _id: -1 });
+  res.json(orders);
+});
+app.post('/api/orders', async (req, res) => {
+  const newOrder = await Order.create({
     id: 'ORD-' + Math.floor(1000 + Math.random() * 9000),
     date: new Date().toLocaleString('ar-JO'),
     status: 'قيد التجهيز',
     ...req.body
-  };
-  db.orders.unshift(newOrder);
-  writeDB(db);
+  });
   res.status(201).json(newOrder);
 });
-app.patch('/api/orders/:id', (req, res) => {
-  const db = readDB();
-  const order = db.orders.find(o => o.id === req.params.id);
-  if (!order) return res.status(404).json({ error: 'الطلب غير موجود' });
-  order.status = req.body.status;
-  writeDB(db);
+app.patch('/api/orders/:id', async (req, res) => {
+  const order = await Order.findOneAndUpdate({ id: req.params.id }, { status: req.body.status }, { new: true });
   res.json(order);
 });
 
-app.get('/api/prescriptions', (req, res) => res.json(readDB().prescriptions));
-app.post('/api/prescriptions', (req, res) => {
-  const db = readDB();
-  const newRx = {
+// مسارات الوصفات الطبية
+app.get('/api/prescriptions', async (req, res) => {
+  const rxs = await Prescription.find().sort({ _id: -1 });
+  res.json(rxs);
+});
+app.post('/api/prescriptions', async (req, res) => {
+  const newRx = await Prescription.create({
     id: 'RX-' + Math.floor(100 + Math.random() * 900),
     date: new Date().toLocaleString('ar-JO'),
     status: 'بانتظار المراجعة',
     ...req.body
-  };
-  db.prescriptions.unshift(newRx);
-  writeDB(db);
+  });
   res.status(201).json(newRx);
 });
-app.patch('/api/prescriptions/:id', (req, res) => {
-  const db = readDB();
-  const rx = db.prescriptions.find(r => r.id === req.params.id);
-  if (!rx) return res.status(404).json({ error: 'الوصفة غير موجودة' });
-  rx.status = req.body.status;
-  writeDB(db);
+app.patch('/api/prescriptions/:id', async (req, res) => {
+  const rx = await Prescription.findOneAndUpdate({ id: req.params.id }, { status: req.body.status }, { new: true });
   res.json(rx);
 });
 
 app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'pharmacy.html')));
 
 app.listen(PORT, () => {
-  console.log(`✅ سيرفر صيدلية السوسنة السوداء يعمل الآن على الرابط: http://localhost:${PORT}`);
+  console.log(`✅ سيرفر صيدلية السوسنة السوداء يعمل على المنفذ ${PORT}`);
 });
